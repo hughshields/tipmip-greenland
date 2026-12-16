@@ -151,6 +151,14 @@ function results=md2tipmip(md,directoryname,source_id,ism_id,esm_id,variant_id,r
 	fillval = single(9.969209968386869e+36);
 	%}}}
 
+	%Required result fields {{{
+	%md.mask.ice_levelset is the static initial field and does not follow the evolving ice
+	%front, so the saved time-varying MaskIceLevelset is needed for the ice mask.
+	if ~isfield(sol,'MaskIceLevelset'),
+		error('md2tipmip:nomask','MaskIceLevelset not found in the solutions - add it to md.transient.requested_outputs.');
+	end
+	%}}}
+
 	%Optional result fields {{{
 	has_bmbfl = isfield(sol,'BasalforcingsFloatingiceMeltingRate');
 	if ~has_bmbfl,
@@ -201,10 +209,20 @@ function results=md2tipmip(md,directoryname,source_id,ism_id,esm_id,variant_id,r
 	drag_cap = struct('noccurrences',0,'nvertices_total',0,'worst_value',-Inf,'worst_year',[]);
 
 	%Initial state (state variables only) {{{
-	Hprev = md.geometry.thickness(1:nv);   %start-of-run thickness, used for dhdt in the first year
+	Hprev = md.geometry.thickness(1:nv);   %start-of-run thickness (mesh), used for the initial state
+	%Reference for dlithkdt in the first year: the start-of-run EXPORTED (ice-masked) lithk on the
+	%output grid, so that lithk(i) = lithk(i-1) + dlithkdt*dt holds on the grid. Here the static
+	%initial fields (md.geometry.thickness, md.mask.ice_levelset) are the right ones to use.
+	mask0 = double(interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,-md.mask.ice_levelset(1:nv),gridx,gridy,-1)>0);
+	thick_prev = interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,Hprev,gridx,gridy,NaN);
+	thick_prev(mask0==0) = 0;
+	thick_prev = transpose(thick_prev);
 	if include_initial,
 		fprintf('md2tipmip: gridding initial state (t=%d)\n',t0);
+		%md.initialization.vx/vy is the only velocity available for the initial state, used for
+		%both the vertical-mean velocity and the drag.
 		[f,dc] = state_fields(md,Hprev,md.geometry.base(1:nv),md.geometry.surface(1:nv), ...
+			md.initialization.vx(1:nv),md.initialization.vy(1:nv), ...
 			md.initialization.vx(1:nv),md.initialization.vy(1:nv), ...
 			md.mask.ice_levelset(1:nv),md.mask.ocean_levelset(1:nv),gridx,gridy);
 		drag_cap = update_drag_cap(drag_cap,dc,t0);
@@ -226,8 +244,15 @@ function results=md2tipmip(md,directoryname,source_id,ism_id,esm_id,variant_id,r
 
 		%--- state fields: end-of-year snapshot ---
 		H  = sol(ke).Thickness(1:nv);
+		%Depth-averaged velocity: used for xvelmean/yvelmean and the grounding-line flux.
+		%(Basal drag keeps using the plain Vx/Vy.)
+		if has_vxavg,
+			vxm = sol(ke).VxAverage(1:nv);  vym = sol(ke).VyAverage(1:nv);
+		else
+			vxm = sol(ke).Vx(1:nv);         vym = sol(ke).Vy(1:nv);
+		end
 		[f,dc] = state_fields(md,H,sol(ke).Base(1:nv),sol(ke).Surface(1:nv), ...
-			sol(ke).Vx(1:nv),sol(ke).Vy(1:nv), ...
+			sol(ke).Vx(1:nv),sol(ke).Vy(1:nv),vxm,vym, ...
 			sol(ke).MaskIceLevelset(1:nv),sol(ke).MaskOceanLevelset(1:nv),gridx,gridy);
 		drag_cap = update_drag_cap(drag_cap,dc,uyears(j));
 
@@ -257,17 +282,16 @@ function results=md2tipmip(md,directoryname,source_id,ism_id,esm_id,variant_id,r
 		smb = interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,smb_sum/nb,gridx,gridy,NaN);
 		smb(isnan(smb)) = 0;
 		f.smb = transpose(smb)*md.materials.rho_ice/yts;
+		%SMB is defined at ice-free mesh vertices too; ISSM's TotalSmb only counts ice, so zero outside the ice mask
+		f.smb(f.sftgif==0) = 0;
 
-		%dlithkdt: mean thickness tendency over the year = (H_end - H_start)/1 yr
-		f.dhdt = transpose(interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,H-Hprev,gridx,gridy,NaN))/yts;
-		Hprev = H;
+		%dlithkdt: change in the EXPORTED (ice-masked) lithk over the year, divided by 1 yr, so that
+		%lithk(j) = lithk(j-1) + dlithkdt*dt holds on the output grid
+		f.dhdt = (f.thickness - thick_prev)/yts;
+		thick_prev = f.thickness;
 
 		%ligroundf: grounding-line flux from the end-of-year snapshot, per unit horizontal area
-		if has_vxavg,
-			vxgl = sol(ke).VxAverage(1:nv);  vygl = sol(ke).VyAverage(1:nv);
-		else
-			vxgl = sol(ke).Vx(1:nv);         vygl = sol(ke).Vy(1:nv);
-		end
+		vxgl = vxm;  vygl = vym;
 		lig_elem = compute_ligroundf(md.mesh.elements,md.mesh.x,md.mesh.y,sol(ke).MaskOceanLevelset(1:nv),H,vxgl,vygl,md.materials.rho_ice);
 		f.ligroundf = transpose(interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,lig_elem/yts,gridx,gridy,0));
 
@@ -316,8 +340,10 @@ function results=md2tipmip(md,directoryname,source_id,ism_id,esm_id,variant_id,r
 	results.time_initial    = time_initial;
 	results.include_initial = include_initial;
 
-function [f,dc]=state_fields(md,H,B,S,vx,vy,icels,ocnls,xgrid,ygrid)
+function [f,dc]=state_fields(md,H,B,S,vx,vy,vxm,vym,icels,ocnls,xgrid,ygrid)
 	%Grid all state-type fields for one snapshot. Returns (nx x ny) arrays in struct f.
+	%vx,vy  : plain Vx/Vy, used for the basal drag
+	%vxm,vym: depth-averaged velocity (VxAverage/VyAverage, or Vx/Vy if not available), used for xvelmean/yvelmean
 	%dc summarises vertices masked by the 1e6 Pa drag cap.
 	nv = md.mesh.numberofvertices;
 	el = md.mesh.elements; x = md.mesh.x; y = md.mesh.y;
@@ -327,8 +353,8 @@ function [f,dc]=state_fields(md,H,B,S,vx,vy,icels,ocnls,xgrid,ygrid)
 	f.base      = transpose(interp_quiet(el,x,y,B,xgrid,ygrid,NaN));
 	f.surface   = transpose(interp_quiet(el,x,y,S,xgrid,ygrid,NaN));
 	f.bed       = transpose(interp_quiet(el,x,y,md.geometry.bed(1:nv),xgrid,ygrid,NaN));
-	f.vxmean    = transpose(interp_quiet(el,x,y,vx,xgrid,ygrid,NaN))/yts;
-	f.vymean    = transpose(interp_quiet(el,x,y,vy,xgrid,ygrid,NaN))/yts;
+	f.vxmean    = transpose(interp_quiet(el,x,y,vxm,xgrid,ygrid,NaN))/yts;
+	f.vymean    = transpose(interp_quiet(el,x,y,vym,xgrid,ygrid,NaN))/yts;
 
 	%Basal drag (linear Budd, p=q=1), effective pressure clamped at 0
 	Neff = max(md.constants.g*(md.materials.rho_ice*H+md.materials.rho_water*B),0);
@@ -354,6 +380,10 @@ function [f,dc]=state_fields(md,H,B,S,vx,vy,icels,ocnls,xgrid,ygrid)
 	f.sftgif = transpose(mask);
 	f.sftgrf = transpose(g.*mask);
 	f.sftflf = transpose(fl.*mask);
+
+	%Ice-free mesh vertices can carry non-zero thickness (minimum-thickness fill, leftover ice),
+	%which ISSM's own volume diagnostics ignore: lithk is 0 outside the ice mask.
+	f.thickness(f.sftgif==0) = 0;
 
 	%Grounded ice rests on the bed: force base=bed there and keep orog = base + lithk
 	fullygrounded = f.sftgrf==1;
