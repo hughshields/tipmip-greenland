@@ -1,17 +1,17 @@
-steps = [10];
+steps = [3];
 
 %Run Options{{{
 
 % Cluster Options (for forward transients and inversions)
-cluster = 1; % 0 for 'totten', 1 for 'andes', 2 for epica
-clusternames = {'totten', 'andes', 'local'};
+cluster = 2; % 0 for 'totten', 1 for 'andes', 2 for unity, 3 for local
+clusternames = {'totten', 'andes', 'unity', 'local'};
 clustername = clusternames{cluster+1};
 
 % Run parameters
-max_run_time = 168; % hours
-mem_alloc = 500; % in Gb
-num_cpus = 64; % number of cores
-interactive = 1;
+max_run_time = 120; % hours
+mem_alloc = 750; % in Gb
+num_cpus = 96; % number of cores
+interactive = 0;
 loadonly = 0;
 
 % Folder to store models
@@ -26,6 +26,9 @@ if strcmpi(clustername,'totten'),
 elseif strcmpi(clustername,'andes'),
 	cluster=andes('numnodes',1,'cpuspernode',num_cpus,'time',max_run_time,'memory', mem_alloc);
 	interactive = 0;
+elseif strcmpi(clustername,'unity'),
+	cluster=unity('numnodes',1,'cpuspernode',num_cpus,'time',max_run_time,'memory', mem_alloc);
+	interactive = 0;
 else
 	cluster=generic('name',oshostname(),'np',num_cpus);
 end
@@ -36,7 +39,7 @@ org=organizer('repository',['./' folder],'prefix', '', 'steps',steps); clear ste
 
 if perform(org,['Greenland_TIPMIP_Ramp_Prep']),% {{{
 
-	md=loadmodel(org,['Greenland_TransientCalibration']);
+	md=loadmodel(org,['Greenland_TransientCalibration_Vel_SSA_L-Budd']);
 
 	% Set the transient parameters
 	md.transient.isthermal=0;
@@ -687,7 +690,7 @@ if perform(org,['Greenland_TIPMIP_Ramp_Prep']),% {{{
 
 	savemodel(org,md);
 end%}}}
-if perform(org,['Greenland_TIPMIP_Ramp_Run_test']),% {{{
+if perform(org,['Greenland_TIPMIP_Ramp_Run']),% {{{
 
 	md=loadmodel(org,['Greenland_TIPMIP_Ramp_Prep']);
 	
@@ -709,109 +712,109 @@ if perform(org,['Greenland_TIPMIP_Ramp_Run_test']),% {{{
 	md.masstransport.stabilization = 2;
 
 	md.miscellaneous.name = org.steps(org.currentstep).string;
-	md.cluster.interactive=interactive;
 	md.settings.waitonlock=0;
 
 	md=solve(md,'tr','runtimename',0,'loadonly',loadonly);
 
-	if md.cluster.interactive == 1
+	if interactive == 1
 		md=loadresultsfromcluster(md);
 	end
 
-	if (loadonly == 1) | (md.cluster.interactive == 1)
+	if (loadonly == 1) | (interactive == 1)
 		savemodel(org,md);
 	end
 
 end%}}}
 
-%if perform(org,['Greenland_TIPMIP_Ramp_Run_GIA']),% {{{
-%
-%	md=loadmodel(org,['Greenland_TIPMIP_Ramp_Prep']);
-%	
-%	%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%	% Regional elastic GRD: deformation only.
-%	md.solidearth.settings.isgrd          = 1;
-%	md.solidearth.settings.grdmodel       = 1;
-%	md.solidearth.settings.elastic        = 1;
-%	md.solidearth.settings.selfattraction = 1;
-%
-%	% Disable ocean mass conservation and the sea-level equation.
-%	md.solidearth.settings.grdocean       = 0;
-%	md.solidearth.settings.sealevelloading = 0;
-%
-%	% Required to execute GRD during a transient run.
-%	md.transient.isslc = 1;
-%
-%	viscous=0; %switch this to 0 if you don't want viscous deformation
-%
-%	md.initialization.sealevel = zeros(md.mesh.numberofvertices,1);
-%
-%	if ~viscous
-%		%elastic love numbers:
-%		md.solidearth.lovenumbers=lovenumbers('maxdeg',1000);
-%		md.solidearth.lovenumbers.timefreq=[0];
-%		md.solidearth.settings.viscous = 0;
-%
-%	else
-%		%viscoelastic love numbers:
-%		md.solidearth.settings.viscous = 1;
-%		md.solidearth.settings.timeacc = md.timestepping.time_step;
-%		md.solidearth.settings.viscoussampling = 10;
-%		filename='GIAMaxwell_lnb_Caron18exp.mat';
-%		mindeg=1;
-%		maxdeg=1000;
-%		lt=[];
-%		load(filename);
-%		md.solidearth.lovenumbers.h=ht;
-%		md.solidearth.lovenumbers.h(1:mindeg,:)=0;
-%		md.solidearth.lovenumbers.k=kt;
-%		md.solidearth.lovenumbers.k(1:mindeg,:)=-1;
-%		md.solidearth.lovenumbers.l=lt;
-%		md.solidearth.lovenumbers.l(1:mindeg,:)=0;
-%		md.solidearth.lovenumbers.th=tht(1:maxdeg+1,:);
-%		md.solidearth.lovenumbers.tk=tkt(1:maxdeg+1,:);
-%		md.solidearth.lovenumbers.tl=tlt(1:maxdeg+1,:);
-%		md.solidearth.lovenumbers.pmtf_colinear=pmtf1;
-%		md.solidearth.lovenumbers.pmtf_ortho=pmtf2;
-%		md.solidearth.lovenumbers.timefreq=time;
-%	end
-%
-%	md.solidearth.requested_outputs = {'Sealevel','Bed'};
-%	%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%
-%
-%	disp('   Updating start/end times');
-%	md.timestepping.time_step=0.01;
-%	md.timestepping.start_time = 38;
-%	md.timestepping.final_time = 194;
-%	md.settings.output_frequency=10;
-%
-%	md.verbose.solution = true;
-%%  md.verbose=verbose('all');
-%
-%	md.transient.requested_outputs={'default','IceVolume','IceVolumeScaled','IceVolumeAboveFloatation','IceVolumeAboveFloatationScaled','MaskIceLevelset','MaskOceanLevelset','SmbMassBalance','GroundedArea','GroundedAreaScaled','FloatingArea','FloatingAreaScaled','TotalSmb','TotalSmbScaled', 'BasalforcingsGroundediceMeltingRate', 'TotalGroundedBmb', 'TotalGroundedBmbScaled', 'BasalforcingsFloatingiceMeltingRate','TotalFloatingBmb', 'TotalFloatingBmbScaled', 'TotalCalvingFluxLevelset', 'TotalCalvingMeltingFluxLevelset','Calvingratex','Calvingratey','CalvingMeltingrate','GroundinglineMassFlux'};
-%
-%	md.cluster=cluster;
-%
-%	md.toolkits.DefaultAnalysis=bcgslbjacobioptions();% biconjugate gradient with block Jacobi preconditioner
-%	md.settings.solver_residue_threshold = 1.e-4;
-%	md.masstransport.stabilization = 2;
-%
-%	md.miscellaneous.name = org.steps(org.currentstep).string;
-%	md.cluster.interactive=interactive;
-%	md.settings.waitonlock=0;
-%
-%	md=solve(md,'tr','runtimename',0,'loadonly',loadonly);
-%
-%	if md.cluster.interactive == 1
-%		md=loadresultsfromcluster(md);
-%	end
-%
-%	if (loadonly == 1) | (md.cluster.interactive == 1)
-%		savemodel(org,md);
-%	end
-%
-%end%}}}
+if perform(org,['Greenland_TIPMIP_Ramp_Run_GIA']),% {{{
+
+	md=loadmodel(org,['Greenland_TIPMIP_Ramp_Prep']);
+	
+	%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+	% Regional elastic GRD: deformation only.
+	md.solidearth.settings.isgrd          = 1;
+	md.solidearth.settings.grdmodel       = 1;
+	md.solidearth.settings.elastic        = 1;
+	md.solidearth.settings.selfattraction = 1;
+	md.solidearth.settings.runfrequency = 100;
+	md.solidearth.settings.lowmem = 1;
+
+	% Disable ocean mass conservation and the sea-level equation.
+	md.solidearth.settings.grdocean       = 0;
+	md.solidearth.settings.sealevelloading = 0;
+
+	% Required to execute GRD during a transient run.
+	md.transient.isslc = 1;
+
+	viscous=0; %switch this to 0 if you don't want viscous deformation
+
+	md.initialization.sealevel = zeros(md.mesh.numberofvertices,1);
+
+	if ~viscous
+		%elastic love numbers:
+		md.solidearth.lovenumbers=lovenumbers('maxdeg',1000);
+		md.solidearth.lovenumbers.timefreq=[0];
+		md.solidearth.settings.viscous = 0;
+
+	else
+		%viscoelastic love numbers:
+		md.solidearth.settings.viscous = 1;
+		md.solidearth.settings.timeacc = md.timestepping.time_step;
+		md.solidearth.settings.viscoussampling = 10;
+		filename='GIAMaxwell_lnb_Caron18exp.mat';
+		mindeg=1;
+		maxdeg=1000;
+		lt=[];
+		load(filename);
+		md.solidearth.lovenumbers.h=ht;
+		md.solidearth.lovenumbers.h(1:mindeg,:)=0;
+		md.solidearth.lovenumbers.k=kt;
+		md.solidearth.lovenumbers.k(1:mindeg,:)=-1;
+		md.solidearth.lovenumbers.l=lt;
+		md.solidearth.lovenumbers.l(1:mindeg,:)=0;
+		md.solidearth.lovenumbers.th=tht(1:maxdeg+1,:);
+		md.solidearth.lovenumbers.tk=tkt(1:maxdeg+1,:);
+		md.solidearth.lovenumbers.tl=tlt(1:maxdeg+1,:);
+		md.solidearth.lovenumbers.pmtf_colinear=pmtf1;
+		md.solidearth.lovenumbers.pmtf_ortho=pmtf2;
+		md.solidearth.lovenumbers.timefreq=time;
+	end
+
+	md.solidearth.requested_outputs = {'Sealevel','Bed'};
+	%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+	disp('   Updating start/end times');
+	md.timestepping.time_step=0.01;
+	md.timestepping.start_time = 38;
+	md.timestepping.final_time = 194;
+	md.settings.output_frequency=10;
+
+	md.verbose.solution = true;
+%  md.verbose=verbose('all');
+
+	md.transient.requested_outputs={'default','IceVolume','IceVolumeScaled','IceVolumeAboveFloatation','IceVolumeAboveFloatationScaled','MaskIceLevelset','MaskOceanLevelset','SmbMassBalance','GroundedArea','GroundedAreaScaled','FloatingArea','FloatingAreaScaled','TotalSmb','TotalSmbScaled', 'BasalforcingsGroundediceMeltingRate', 'TotalGroundedBmb', 'TotalGroundedBmbScaled', 'BasalforcingsFloatingiceMeltingRate','TotalFloatingBmb', 'TotalFloatingBmbScaled', 'TotalCalvingFluxLevelset', 'TotalCalvingMeltingFluxLevelset','Calvingratex','Calvingratey','CalvingMeltingrate','GroundinglineMassFlux'};
+
+	md.cluster=cluster;
+
+	md.toolkits.DefaultAnalysis=bcgslbjacobioptions();% biconjugate gradient with block Jacobi preconditioner
+	md.settings.solver_residue_threshold = 1.e-4;
+	md.masstransport.stabilization = 2;
+
+	md.miscellaneous.name = org.steps(org.currentstep).string;
+	md.settings.waitonlock=0;
+
+	md=solve(md,'tr','runtimename',0,'loadonly',loadonly);
+
+	if interactive == 1
+		md=loadresultsfromcluster(md);
+	end
+
+	if (loadonly == 1) | (interactive == 1)
+		savemodel(org,md);
+	end
+
+end%}}}
 
 if perform(org,['Greenland_TIPMIP_Stab2.0_Prep']),% {{{
 	
@@ -973,10 +976,10 @@ end%}}}
 %		savemodel(org,md);
 %	end
 %end%}}}
-%if perform(org,['Greenland_TIPMIP_Stab2.0_Run']),% {{{
+%if perform(org,['Greenland_TIPMIP_Stab4.0-200y-Rev2.0_Run']),% {{{
 %
-%   mdA = loadmodel(org,['Greenland_TIPMIP_Stab2.0_Run_2c']);   % t = start ... t0
-%   mdB = loadmodel(org,['Greenland_TIPMIP_Stab2.0_Restart']);    % t = t0 ... 394
+%   mdA = loadmodel(org,['Greenland_TIPMIP_Stab4.0-200y-Rev2.0_Run_1']);   % t = start ... t0
+%   mdB = loadmodel(org,['Greenland_TIPMIP_Stab4.0-200y-Rev2.0_Restart']);    % t = t0 ... 394
 %
 %   % Pull out the step arrays (ISSM's 'solution' class keeps them in .steps)
 %   getsteps = @(r) ifelse_steps(r);
@@ -1008,6 +1011,7 @@ end%}}}
 %   else
 %      md.results.TransientSolution = S;
 %   end
+%	md.timestepping.start_time = mdA.timestepping.start_time;
 %
 %   md.miscellaneous.name = org.steps(org.currentstep).string;
 %   savemodel(org,md);
